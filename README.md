@@ -48,12 +48,28 @@ GradientChat.boot(this, GradientChatConfig(widgetKey = "wpk_…", userJwt = back
 GradientChat.present(this)
 ```
 
-Call `GradientChat.logout()` on sign-out.
+Call `GradientChat.logout()` on sign-out. It clears the JWT, the conversation
+token and the tags, and closes the chat if it's open.
+
+## Checking WebView support
+
+The chat needs an Android System WebView that supports `WEB_MESSAGE_LISTENER`.
+On an older WebView the chat still loads, but no callbacks, JWT refreshes, deep
+links or close requests reach your app. Check before presenting and send those
+users to another support channel:
+
+```kotlin
+if (GradientChat.isSupported(this)) {
+    GradientChat.present(this)
+} else {
+    openSupportFallback()
+}
+```
 
 ## Listening for callbacks
 
-Register a `GradientChatListener` (all three callbacks are optional). The
-listener surface is intentionally small — three callbacks:
+Register a `GradientChatListener` (all four callbacks are optional). The
+listener surface is intentionally small — four callbacks:
 
 ```kotlin
 GradientChat.addListener(object : GradientChatListener {
@@ -84,6 +100,10 @@ GradientChat.addListener(object : GradientChatListener {
     // reason is NOT_AVAILABLE (a problem on our side) or FAILED_TO_LOAD (the
     // widget failed to load, e.g. no network).
     override fun onChatUnavailable(reason: GradientChatUnavailableReason) { /* … */ }
+
+    // The chat screen closed (back, the widget's close button, dismiss() or
+    // logout()). Fires once per close, not on rotation.
+    override fun onChatDismissed() { /* … */ }
 })
 ```
 

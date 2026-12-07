@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import androidx.webkit.WebViewCompat
 import com.gradientlabs.chatsdk.internal.GradientChatActivity
+import com.gradientlabs.chatsdk.internal.WidgetBridge
 import org.json.JSONObject
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -43,6 +45,17 @@ object GradientChat {
             this.debugConfig = debug
         }
     }
+
+    /**
+     * Whether this device's Android System WebView can run the chat. When it
+     * returns false, [present] still opens the chat but no callbacks, JWT
+     * refreshes, deep links or close requests reach the app, so route the user
+     * to another support channel (or ask them to update Android System WebView)
+     * instead. Safe to call before [boot].
+     */
+    fun isSupported(context: Context): Boolean =
+        WebViewCompat.getCurrentWebViewPackage(context) != null &&
+            WidgetBridge.isWebMessageListenerSupported()
 
     /**
      * Opens the chat UI. [boot] must have been called first. No-op (with a
@@ -85,8 +98,8 @@ object GradientChat {
     }
 
     /**
-     * Register a listener for SDK callbacks (auth errors, chat events and
-     * availability). Each registered listener receives every callback. Adding the
+     * Register a listener for SDK callbacks (auth errors, chat events,
+     * availability and dismissal). Each registered listener receives every callback. Adding the
      * same instance twice is a no-op.
      *
      * Recommended scope: register once in `Application.onCreate` so the listener
@@ -134,8 +147,8 @@ object GradientChat {
 
     /**
      * Call when the user logs out of the host app. Clears the user JWT (so
-     * [present] is a no-op until a fresh one is supplied) and closes the chat
-     * screen if it's open. Idempotent.
+     * [present] is a no-op until a fresh one is supplied), the conversation
+     * token and the tags, and closes the chat screen if it's open. Idempotent.
      */
     fun logout() {
         if (appContext == null) {
@@ -144,7 +157,7 @@ object GradientChat {
             Log.w(TAG, "logout() called before boot(); nothing to clear.")
             return
         }
-        config = config?.copy(userJwt = "")
+        config = config?.loggedOut()
         GradientChatActivity.failInteractiveToolCompletions("logged_out")
         GradientChatActivity.finishIfAlive()
     }

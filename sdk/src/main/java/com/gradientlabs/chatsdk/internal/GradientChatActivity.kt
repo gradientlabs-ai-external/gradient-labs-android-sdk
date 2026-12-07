@@ -325,6 +325,10 @@ internal class GradientChatActivity : ComponentActivity() {
             webView.destroy()
         }
         super.onDestroy()
+        // Not finishing means the system will recreate this screen (rotation,
+        // or reclaimed while in the background), so it hasn't closed. No WebView
+        // means onCreate bailed before the chat opened, so there is nothing to close.
+        if (isFinishing && ::webView.isInitialized) WidgetBridge.notifyDismissed()
     }
 
     private fun fileChooserChromeClient() =

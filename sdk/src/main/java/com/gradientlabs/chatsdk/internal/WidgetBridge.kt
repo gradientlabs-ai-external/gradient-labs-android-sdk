@@ -28,15 +28,15 @@ internal object WidgetBridge {
     private const val INTERACTIVE_TOOL_COMPLETION_TYPE =
         "gradient-widget:interactive-tool-completion"
 
-    // RequiresFeature is a false positive: isFeatureSupported is checked below,
-    // but lint doesn't recognise the early-return guard shape.
+    // RequiresFeature is a false positive: the feature is checked below via
+    // isWebMessageListenerSupported, which lint doesn't trace into.
     @SuppressLint("RequiresFeature")
     fun install(
         webView: WebView,
         widgetOrigin: String,
         isOwningActivityCurrent: () -> Boolean,
     ) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        if (!isWebMessageListenerSupported()) {
             Log.w(
                 TAG,
                 "WEB_MESSAGE_LISTENER unsupported; the auth-error bridge is " +
@@ -60,6 +60,8 @@ internal object WidgetBridge {
             setOf(originRoot),
         ) { _, message, _, _, _ -> dispatch(message, isOwningActivityCurrent) }
     }
+
+    internal fun isWebMessageListenerSupported(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
 
     private fun dispatch(
         message: WebMessageCompat,
@@ -182,6 +184,10 @@ internal object WidgetBridge {
         val listeners = GradientChat.listeners
         if (listeners.isEmpty()) return
         listeners.forEach { it.onChatUnavailable(reason) }
+    }
+
+    internal fun notifyDismissed() {
+        GradientChat.listeners.forEach { it.onChatDismissed() }
     }
 
     private fun authErrorFor(code: String): GradientChatAuthError =

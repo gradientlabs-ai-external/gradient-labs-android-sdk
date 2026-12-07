@@ -24,6 +24,7 @@ class WidgetBridgeTest {
 
     private val events = mutableListOf<GradientChatEvent>()
     private val unavailable = mutableListOf<GradientChatUnavailableReason>()
+    private var dismissedCount = 0
     private val completionSignals = mutableListOf<CompletionSignal>()
     private val completionReceiver =
         { requestId: String, accepted: Boolean, errorCode: String?, dispatchGeneration: Long ->
@@ -39,6 +40,10 @@ class WidgetBridgeTest {
 
             override fun onChatUnavailable(reason: GradientChatUnavailableReason) {
                 unavailable += reason
+            }
+
+            override fun onChatDismissed() {
+                dismissedCount++
             }
         }
 
@@ -65,6 +70,45 @@ class WidgetBridgeTest {
         // The activity's main-frame onReceivedError guard funnels into this seam.
         WidgetBridge.notifyUnavailable(GradientChatUnavailableReason.FAILED_TO_LOAD)
         assertEquals(listOf(GradientChatUnavailableReason.FAILED_TO_LOAD), unavailable)
+    }
+
+    @Test
+    fun dismissalNotifiesEachListenerOnce() {
+        val second =
+            object : GradientChatListener {
+                var dismissed = 0
+
+                override fun onChatDismissed() {
+                    dismissed++
+                }
+            }
+        GradientChat.addListener(second)
+        try {
+            WidgetBridge.notifyDismissed()
+        } finally {
+            GradientChat.removeListener(second)
+        }
+        assertEquals(1, dismissedCount)
+        assertEquals(1, second.dismissed)
+        assertEquals(emptyList<GradientChatEvent>(), events)
+    }
+
+    @Test
+    fun dismissalSkipsListenersThatDoNotOverrideIt() {
+        val silent = object : GradientChatListener {}
+        GradientChat.addListener(silent)
+        try {
+            WidgetBridge.notifyDismissed()
+        } finally {
+            GradientChat.removeListener(silent)
+        }
+        assertEquals(1, dismissedCount)
+    }
+
+    @Test
+    fun closeMessageLeavesDismissalToTheClosingScreen() {
+        WidgetBridge.handleMessage("""{"type":"gradient-widget:close"}""")
+        assertEquals(0, dismissedCount)
     }
 
     @Test
