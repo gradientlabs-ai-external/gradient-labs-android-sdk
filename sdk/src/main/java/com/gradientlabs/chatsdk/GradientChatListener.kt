@@ -41,4 +41,12 @@ interface GradientChatListener {
      * can hide the entry point or show a fallback. Called on the main thread.
      */
     fun onChatUnavailable(reason: GradientChatUnavailableReason) {}
+
+    /**
+     * The chat screen closed: the user went back, the widget's close button was
+     * tapped, or the host called [GradientChat.dismiss] or [GradientChat.logout].
+     * Fires once per closed screen, not on rotation or other configuration
+     * changes. Called on the main thread.
+     */
+    fun onChatDismissed() {}
 }

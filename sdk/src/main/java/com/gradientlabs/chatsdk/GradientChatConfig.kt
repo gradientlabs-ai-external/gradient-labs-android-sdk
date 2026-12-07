@@ -16,7 +16,9 @@ data class GradientChatConfig(
     val userJwt: String,
     val conversationToken: String? = null,
     val tags: List<String> = emptyList(),
-)
+) {
+    internal fun loggedOut(): GradientChatConfig = copy(userJwt = "", conversationToken = null, tags = emptyList())
+}
 
 /**
  * Debug-only overrides for local development. Production integrations never
