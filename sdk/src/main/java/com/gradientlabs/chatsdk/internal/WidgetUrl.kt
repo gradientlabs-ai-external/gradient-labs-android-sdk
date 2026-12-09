@@ -6,11 +6,13 @@ internal object WidgetUrl {
     // when exchanging the session. A null/empty token omits the param so the
     // stored token is left unchanged. Each tag adds one "&tag=" param.
     // "&platform=android" tells the widget which app it is running in.
+    // "&navigation_bar=hidden" turns off the widget's own bar.
     fun fragment(
         jwt: String,
         conversationToken: String?,
         tags: List<String>,
         shortSession: Boolean,
+        showNavigationBar: Boolean = true,
     ): String =
         buildString {
             append("#jwt=").append(jwt)
@@ -20,6 +22,7 @@ internal object WidgetUrl {
             tags.forEach { append("&tag=").append(percentEncoded(it)) }
             if (shortSession) append("&use_short_session=1")
             append("&platform=android")
+            append("&navigation_bar=").append(if (showNavigationBar) "visible" else "hidden")
         }
 
     // Matches iOS's addingPercentEncoding(withAllowedCharacters: .alphanumerics):
