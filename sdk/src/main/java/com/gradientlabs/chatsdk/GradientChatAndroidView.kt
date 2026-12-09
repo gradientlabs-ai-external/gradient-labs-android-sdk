@@ -33,6 +33,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.gradientlabs.chatsdk.internal.InteractiveToolCompletionStore
 import com.gradientlabs.chatsdk.internal.PendingInteractiveToolCompletion
 import com.gradientlabs.chatsdk.internal.WidgetBridge
+import com.gradientlabs.chatsdk.internal.WidgetPageState
 import com.gradientlabs.chatsdk.internal.WidgetUrl
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -51,8 +52,8 @@ import java.util.concurrent.atomic.AtomicLong
  * closing. Attachments need the hosting activity to be a
  * [androidx.activity.ComponentActivity].
  *
- * Only the most recently created view is live. An older one stops reporting to
- * [GradientChatListener] and ignores [GradientChat] calls.
+ * Only the most recently shown view is live. Another one stops reporting to
+ * [GradientChatListener] and ignores [GradientChat] calls until it is shown again.
  */
 class GradientChatAndroidView
     @JvmOverloads
@@ -85,9 +86,7 @@ class GradientChatAndroidView
         private val webView: WebView
 
         private var destroyed = false
-        private var documentRequested = false
-        private var lastLoadedFragment: String? = null
-        private var lastLoadedConversationToken: String? = null
+        private val page = WidgetPageState()
         private var widgetReady = false
         private var interactiveToolDispatchGeneration = 0L
         private var expectingMainFrameLoadStart = false
@@ -149,12 +148,29 @@ class GradientChatAndroidView
             super.onAttachedToWindow()
             if (destroyed) return
             (findActivity() as? OnBackPressedDispatcherOwner)?.onBackPressedDispatcher?.addCallback(backCallback)
-            applyIdentity()
+            shown()
+        }
+
+        override fun onVisibilityAggregated(isVisible: Boolean) {
+            super.onVisibilityAggregated(isVisible)
+            if (isVisible && isAttachedToWindow && !destroyed) shown()
         }
 
         override fun onDetachedFromWindow() {
             backCallback.remove()
             super.onDetachedFromWindow()
+        }
+
+        // A view kept alive while another chat was shown takes back the SDK's
+        // calls, and catches up on any logout or new user it missed.
+        private fun shown() {
+            if (current?.get() !== this) {
+                current = WeakReference(this)
+                interactiveToolDispatchGeneration = nextInteractiveToolDispatchGeneration.getAndIncrement()
+                interactiveToolCompletions.advanceGeneration(interactiveToolDispatchGeneration)
+                dispatchPendingInteractiveToolCompletions()
+            }
+            applyIdentity()
         }
 
         @SuppressLint("SetJavaScriptEnabled")
@@ -182,43 +198,38 @@ class GradientChatAndroidView
         // calls change only the URL fragment, which the widget picks up without
         // reloading, so the live conversation stays on screen.
         private fun applyIdentity() {
-            if (destroyed || !isAttachedToWindow && !documentRequested) return
-            val jwt = GradientChat.currentUserJwt()
+            if (destroyed || !isAttachedToWindow && !page.documentRequested) return
+            val session = GradientChat.session()
+            if (page.enterSession(session.generation)) {
+                webView.evaluateJavascript("window.GradientWidget?.logout()", null)
+            }
+            val jwt = session.userJwt
             if (jwt == null) {
-                if (!documentRequested) {
+                if (!page.documentRequested) {
                     Log.w(TAG, "Chat view shown without a user JWT; it loads once boot(...) or setUserJwt(...) supplies one.")
                 }
                 return
             }
-            val token = GradientChat.currentConversationToken() ?: lastLoadedConversationToken
+            val token = page.conversationToken(session.conversationToken)
             val fragment =
                 WidgetUrl.fragment(
                     jwt = jwt,
                     conversationToken = token,
-                    tags = GradientChat.currentTags(),
+                    tags = session.tags,
                     shortSession = GradientChat.shortSession() && isDebuggable,
                     showNavigationBar = showNavigationBar,
                 )
-            if (fragment == lastLoadedFragment) return
-            lastLoadedFragment = fragment
-            lastLoadedConversationToken = token
-            if (documentRequested) {
+            when (page.apply(fragment, token)) {
+                WidgetPageState.Action.NONE -> Unit
                 // replace() keeps the WebView's history at one entry, so the
                 // system back button still leaves the chat on the first press.
-                webView.evaluateJavascript("location.replace(${jsString(fragment)})", null)
-            } else {
-                documentRequested = true
-                beginNewWidgetDocument()
-                expectingMainFrameLoadStart = true
-                webView.loadUrl("$widgetOrigin/$fragment")
+                WidgetPageState.Action.UPDATE -> webView.evaluateJavascript("location.replace(${jsString(fragment)})", null)
+                WidgetPageState.Action.LOAD -> {
+                    beginNewWidgetDocument()
+                    expectingMainFrameLoadStart = true
+                    webView.loadUrl("$widgetOrigin/$fragment")
+                }
             }
-        }
-
-        private fun loggedOut() {
-            if (destroyed) return
-            lastLoadedFragment = null
-            lastLoadedConversationToken = null
-            webView.evaluateJavascript("window.GradientWidget?.logout()", null)
         }
 
         private fun runConversationCommand(
@@ -460,9 +471,8 @@ class GradientChatAndroidView
                 // carries the user JWT. Keep it off screen until a load succeeds.
                 mainFrameLoadFailed = true
                 view.visibility = INVISIBLE
-                // Lets the next JWT, or the next attach, try the load again.
-                documentRequested = false
-                lastLoadedFragment = null
+                // Lets the next show of this view, or the next JWT, load the page again.
+                page.loadFailed()
                 WidgetBridge.notifyUnavailable(GradientChatUnavailableReason.FAILED_TO_LOAD)
             }
 
@@ -503,8 +513,6 @@ class GradientChatAndroidView
 
             /** The JWT, conversation token or tags changed; bring the live chat in line. */
             internal fun identityChanged() = onCurrent { it.applyIdentity() }
-
-            internal fun loggedOutIfAlive() = onCurrent { it.loggedOut() }
 
             /** The widget resolved its effective theme; match the view's background. */
             internal fun widgetThemeChangedIfAlive(isDark: Boolean) = onCurrent { it.applyTheme(isDark) }

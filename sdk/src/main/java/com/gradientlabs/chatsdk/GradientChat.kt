@@ -21,6 +21,11 @@ object GradientChat {
 
     @Volatile private var debugConfig: GradientChatDebugConfig? = null
 
+    // Bumped by every logout, so a chat page knows to sign out before it shows the next user.
+    private var sessionGeneration = 0L
+
+    private val sessionLock = Any()
+
     internal val listeners = CopyOnWriteArrayList<GradientChatListener>()
 
     /**
@@ -101,13 +106,15 @@ object GradientChat {
         jwt: String,
         conversationToken: String? = null,
     ) {
-        val current = config ?: error("GradientChat.boot(...) must be called first")
-        val resolvedToken = conversationToken?.takeIf { it.isNotEmpty() } ?: current.conversationToken
-        config =
-            current.copy(
-                userJwt = jwt,
-                conversationToken = resolvedToken,
-            )
+        synchronized(sessionLock) {
+            val current = config ?: error("GradientChat.boot(...) must be called first")
+            val resolvedToken = conversationToken?.takeIf { it.isNotEmpty() } ?: current.conversationToken
+            config =
+                current.copy(
+                    userJwt = jwt,
+                    conversationToken = resolvedToken,
+                )
+        }
         GradientChatAndroidView.identityChanged()
     }
 
@@ -196,10 +203,26 @@ object GradientChat {
             Log.w(TAG, "logout() called before boot(); nothing to clear.")
             return
         }
-        config = config?.loggedOut()
+        synchronized(sessionLock) {
+            config = config?.loggedOut()
+            sessionGeneration++
+        }
         GradientChatAndroidView.failInteractiveToolCompletions("logged_out")
-        if (!GradientChatActivity.finishIfAlive()) GradientChatAndroidView.loggedOutIfAlive()
+        if (!GradientChatActivity.finishIfAlive()) GradientChatAndroidView.identityChanged()
     }
+
+    internal class Session(
+        val generation: Long,
+        val userJwt: String?,
+        val conversationToken: String?,
+        val tags: List<String>,
+    )
+
+    /** The current user, read in one step so a concurrent [logout] can't mix two users. */
+    internal fun session(): Session =
+        synchronized(sessionLock) {
+            Session(sessionGeneration, currentUserJwt(), currentConversationToken(), currentTags())
+        }
 
     internal fun widgetOrigin(): String = debugConfig?.widgetOrigin ?: PROD_WIDGET_ORIGIN
 
