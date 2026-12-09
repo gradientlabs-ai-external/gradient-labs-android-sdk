@@ -32,7 +32,7 @@ Then add the dependency, using a tag from
 [Releases](https://github.com/gradientlabs-ai-external/gradient-labs-android-sdk/releases):
 
 ```kotlin
-implementation("com.github.gradientlabs-ai-external:gradient-labs-android-sdk:v0.8.0")
+implementation("com.github.gradientlabs-ai-external:gradient-labs-android-sdk:v0.8.1")
 ```
 
 ## Quick start
@@ -120,8 +120,8 @@ its parent with the `systemBars()` and `ime()` window insets.
   handling, as on any other screen. The Back button in the chat's own bar calls
   `onChatCloseRequested()` instead (see below).
 - **One chat at a time.** Show a single chat view. Only the most recently
-  created one is live. An older one stops sending callbacks and ignores
-  `GradientChat` calls.
+  shown one is live. Another one stops sending callbacks and ignores
+  `GradientChat` calls until it is shown again.
 
 ## Your own navigation bar
 
@@ -213,7 +213,8 @@ GradientChat.addListener(object : GradientChatListener {
 
     // The chat can't be shown. Hide the entry point or show a fallback.
     // reason is NOT_AVAILABLE (a problem on our side) or FAILED_TO_LOAD (the
-    // widget failed to load, e.g. no network).
+    // widget failed to load, e.g. no network). After FAILED_TO_LOAD the chat
+    // tries again the next time its view is shown.
     override fun onChatUnavailable(reason: GradientChatUnavailableReason) { /* … */ }
 
     // The user tapped Back in the chat's own bar. The chat can't close itself,

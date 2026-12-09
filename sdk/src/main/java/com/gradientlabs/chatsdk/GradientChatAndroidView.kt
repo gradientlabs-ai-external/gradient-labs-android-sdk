@@ -16,6 +16,8 @@ import android.os.Looper
 import android.util.AttributeSet
 import android.util.Log
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -31,8 +33,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.gradientlabs.chatsdk.internal.InteractiveToolCompletionStore
+import com.gradientlabs.chatsdk.internal.PendingConversationCommands
 import com.gradientlabs.chatsdk.internal.PendingInteractiveToolCompletion
 import com.gradientlabs.chatsdk.internal.WidgetBridge
+import com.gradientlabs.chatsdk.internal.WidgetPageState
 import com.gradientlabs.chatsdk.internal.WidgetUrl
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -51,8 +55,8 @@ import java.util.concurrent.atomic.AtomicLong
  * closing. Attachments need the hosting activity to be a
  * [androidx.activity.ComponentActivity].
  *
- * Only the most recently created view is live. An older one stops reporting to
- * [GradientChatListener] and ignores [GradientChat] calls.
+ * Only the most recently shown view is live. Another one stops reporting to
+ * [GradientChatListener] and ignores [GradientChat] calls until it is shown again.
  */
 class GradientChatAndroidView
     @JvmOverloads
@@ -82,12 +86,11 @@ class GradientChatAndroidView
 
         private val widgetOrigin = GradientChat.widgetOrigin()
         private val isDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        private val webView: WebView
+        private lateinit var webView: WebView
 
         private var destroyed = false
-        private var documentRequested = false
-        private var lastLoadedFragment: String? = null
-        private var lastLoadedConversationToken: String? = null
+        private val page = WidgetPageState()
+        private val pendingCommands = PendingConversationCommands()
         private var widgetReady = false
         private var interactiveToolDispatchGeneration = 0L
         private var expectingMainFrameLoadStart = false
@@ -115,12 +118,7 @@ class GradientChatAndroidView
             }
 
         init {
-            webView = createWebView()
-            WidgetBridge.install(webView, widgetOrigin) { current?.get() === this }
-            addView(
-                webView,
-                LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-            )
+            addWebView()
             // First-paint background from the OS preference; the widget echoes
             // its resolved theme through the bridge once loaded, which corrects
             // for the company setting.
@@ -141,6 +139,7 @@ class GradientChatAndroidView
             fileChooserLauncher = null
             backCallback.remove()
             if (current?.get() === this) current = null
+            pendingCommands.failAll()
             removeView(webView)
             webView.destroy()
         }
@@ -149,12 +148,56 @@ class GradientChatAndroidView
             super.onAttachedToWindow()
             if (destroyed) return
             (findActivity() as? OnBackPressedDispatcherOwner)?.onBackPressedDispatcher?.addCallback(backCallback)
-            applyIdentity()
+            shown()
+        }
+
+        override fun onVisibilityAggregated(isVisible: Boolean) {
+            super.onVisibilityAggregated(isVisible)
+            if (isVisible && isAttachedToWindow && !destroyed) shown()
         }
 
         override fun onDetachedFromWindow() {
             backCallback.remove()
             super.onDetachedFromWindow()
+        }
+
+        // A view kept alive while another chat was shown takes back the SDK's
+        // calls, and catches up on any logout or new user it missed.
+        private fun shown() {
+            if (current?.get() !== this) {
+                current = WeakReference(this)
+                interactiveToolDispatchGeneration = nextInteractiveToolDispatchGeneration.getAndIncrement()
+                interactiveToolCompletions.advanceGeneration(interactiveToolDispatchGeneration)
+                dispatchPendingInteractiveToolCompletions()
+            }
+            applyIdentity()
+        }
+
+        private fun addWebView() {
+            webView = createWebView()
+            WidgetBridge.install(webView, widgetOrigin) { current?.get() === this }
+            addView(
+                webView,
+                LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+            )
+        }
+
+        private fun replaceDeadWebView() {
+            pendingCommands.failAll()
+            fileChooserCallback?.onReceiveValue(null)
+            fileChooserCallback = null
+            widgetReady = false
+            backCallback.isEnabled = false
+            removeView(webView)
+            webView.destroy()
+            addWebView()
+            loadFailed()
+        }
+
+        // Lets the next show of this view, or the next JWT, load the page again.
+        private fun loadFailed() {
+            page.loadFailed()
+            WidgetBridge.notifyUnavailable(GradientChatUnavailableReason.FAILED_TO_LOAD)
         }
 
         @SuppressLint("SetJavaScriptEnabled")
@@ -174,7 +217,7 @@ class GradientChatAndroidView
                 settings.allowContentAccess = false
                 WebView.setWebContentsDebuggingEnabled(isDebuggable)
                 webViewClient = OffOriginInterceptingClient(widgetOrigin)
-                webChromeClient = fileChooserChromeClient()
+                webChromeClient = widgetChromeClient()
             }
 
         // Brings the page in line with the SDK's current JWT, conversation token,
@@ -182,43 +225,38 @@ class GradientChatAndroidView
         // calls change only the URL fragment, which the widget picks up without
         // reloading, so the live conversation stays on screen.
         private fun applyIdentity() {
-            if (destroyed || !isAttachedToWindow && !documentRequested) return
-            val jwt = GradientChat.currentUserJwt()
+            if (destroyed || !isAttachedToWindow && !page.documentRequested) return
+            val session = GradientChat.session()
+            if (page.enterSession(session.generation)) {
+                webView.evaluateJavascript("window.GradientWidget?.logout()", null)
+            }
+            val jwt = session.userJwt
             if (jwt == null) {
-                if (!documentRequested) {
+                if (!page.documentRequested) {
                     Log.w(TAG, "Chat view shown without a user JWT; it loads once boot(...) or setUserJwt(...) supplies one.")
                 }
                 return
             }
-            val token = GradientChat.currentConversationToken() ?: lastLoadedConversationToken
+            val token = page.conversationToken(session.conversationToken)
             val fragment =
                 WidgetUrl.fragment(
                     jwt = jwt,
                     conversationToken = token,
-                    tags = GradientChat.currentTags(),
+                    tags = session.tags,
                     shortSession = GradientChat.shortSession() && isDebuggable,
                     showNavigationBar = showNavigationBar,
                 )
-            if (fragment == lastLoadedFragment) return
-            lastLoadedFragment = fragment
-            lastLoadedConversationToken = token
-            if (documentRequested) {
+            when (page.apply(fragment, token)) {
+                WidgetPageState.Action.NONE -> Unit
                 // replace() keeps the WebView's history at one entry, so the
                 // system back button still leaves the chat on the first press.
-                webView.evaluateJavascript("location.replace(${jsString(fragment)})", null)
-            } else {
-                documentRequested = true
-                beginNewWidgetDocument()
-                expectingMainFrameLoadStart = true
-                webView.loadUrl("$widgetOrigin/$fragment")
+                WidgetPageState.Action.UPDATE -> webView.evaluateJavascript("location.replace(${jsString(fragment)})", null)
+                WidgetPageState.Action.LOAD -> {
+                    beginNewWidgetDocument()
+                    expectingMainFrameLoadStart = true
+                    webView.loadUrl("$widgetOrigin/$fragment")
+                }
             }
-        }
-
-        private fun loggedOut() {
-            if (destroyed) return
-            lastLoadedFragment = null
-            lastLoadedConversationToken = null
-            webView.evaluateJavascript("window.GradientWidget?.logout()", null)
         }
 
         private fun runConversationCommand(
@@ -229,7 +267,8 @@ class GradientChatAndroidView
                 onResult(false)
                 return
             }
-            webView.evaluateJavascript("window.GradientWidget?.$name?.() === true") { onResult(it == "true") }
+            val complete = pendingCommands.track(onResult)
+            webView.evaluateJavascript("window.GradientWidget?.$name?.() === true") { complete(it == "true") }
         }
 
         private fun mainFrameLoadStarted() {
@@ -361,8 +400,11 @@ class GradientChatAndroidView
                 }.also { fileChooserLauncher = it }
         }
 
-        private fun fileChooserChromeClient() =
+        private fun widgetChromeClient() =
             object : WebChromeClient() {
+                // Page console output can quote the page URL, whose fragment carries the user JWT.
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
+
                 // A WebView opens no file picker on its own; this bridges the widget's
                 // <input type="file"> to the system picker and returns the selection.
                 override fun onShowFileChooser(
@@ -436,10 +478,13 @@ class GradientChatAndroidView
                 // first: widget URLs carry the user JWT in the fragment and it
                 // must never leak to an external app.
                 try {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, url.buildUpon().fragment(null).build())
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
+                    val intent = Intent(Intent.ACTION_VIEW, url.buildUpon().fragment(null).build())
+                    val activity = findActivity()
+                    if (activity != null) {
+                        activity.startActivity(intent)
+                    } else {
+                        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
                 } catch (_: Throwable) {
                     // No app to handle it; drop the navigation rather than loading
                     // it here.
@@ -460,10 +505,16 @@ class GradientChatAndroidView
                 // carries the user JWT. Keep it off screen until a load succeeds.
                 mainFrameLoadFailed = true
                 view.visibility = INVISIBLE
-                // Lets the next JWT, or the next attach, try the load again.
-                documentRequested = false
-                lastLoadedFragment = null
-                WidgetBridge.notifyUnavailable(GradientChatUnavailableReason.FAILED_TO_LOAD)
+                loadFailed()
+            }
+
+            // Without this, the system ending the WebView's renderer also ends the host app.
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail,
+            ): Boolean {
+                if (view === webView && !destroyed) replaceDeadWebView()
+                return true
             }
 
             private fun isSameOrigin(uri: Uri): Boolean =
@@ -503,8 +554,6 @@ class GradientChatAndroidView
 
             /** The JWT, conversation token or tags changed; bring the live chat in line. */
             internal fun identityChanged() = onCurrent { it.applyIdentity() }
-
-            internal fun loggedOutIfAlive() = onCurrent { it.loggedOut() }
 
             /** The widget resolved its effective theme; match the view's background. */
             internal fun widgetThemeChangedIfAlive(isDark: Boolean) = onCurrent { it.applyTheme(isDark) }
