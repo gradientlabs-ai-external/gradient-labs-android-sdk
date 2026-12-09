@@ -16,6 +16,8 @@ import android.os.Looper
 import android.util.AttributeSet
 import android.util.Log
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -31,6 +33,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.gradientlabs.chatsdk.internal.InteractiveToolCompletionStore
+import com.gradientlabs.chatsdk.internal.PendingConversationCommands
 import com.gradientlabs.chatsdk.internal.PendingInteractiveToolCompletion
 import com.gradientlabs.chatsdk.internal.WidgetBridge
 import com.gradientlabs.chatsdk.internal.WidgetPageState
@@ -83,10 +86,11 @@ class GradientChatAndroidView
 
         private val widgetOrigin = GradientChat.widgetOrigin()
         private val isDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        private val webView: WebView
+        private lateinit var webView: WebView
 
         private var destroyed = false
         private val page = WidgetPageState()
+        private val pendingCommands = PendingConversationCommands()
         private var widgetReady = false
         private var interactiveToolDispatchGeneration = 0L
         private var expectingMainFrameLoadStart = false
@@ -114,12 +118,7 @@ class GradientChatAndroidView
             }
 
         init {
-            webView = createWebView()
-            WidgetBridge.install(webView, widgetOrigin) { current?.get() === this }
-            addView(
-                webView,
-                LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-            )
+            addWebView()
             // First-paint background from the OS preference; the widget echoes
             // its resolved theme through the bridge once loaded, which corrects
             // for the company setting.
@@ -140,6 +139,7 @@ class GradientChatAndroidView
             fileChooserLauncher = null
             backCallback.remove()
             if (current?.get() === this) current = null
+            pendingCommands.failAll()
             removeView(webView)
             webView.destroy()
         }
@@ -173,6 +173,33 @@ class GradientChatAndroidView
             applyIdentity()
         }
 
+        private fun addWebView() {
+            webView = createWebView()
+            WidgetBridge.install(webView, widgetOrigin) { current?.get() === this }
+            addView(
+                webView,
+                LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+            )
+        }
+
+        private fun replaceDeadWebView() {
+            pendingCommands.failAll()
+            fileChooserCallback?.onReceiveValue(null)
+            fileChooserCallback = null
+            widgetReady = false
+            backCallback.isEnabled = false
+            removeView(webView)
+            webView.destroy()
+            addWebView()
+            loadFailed()
+        }
+
+        // Lets the next show of this view, or the next JWT, load the page again.
+        private fun loadFailed() {
+            page.loadFailed()
+            WidgetBridge.notifyUnavailable(GradientChatUnavailableReason.FAILED_TO_LOAD)
+        }
+
         @SuppressLint("SetJavaScriptEnabled")
         private fun createWebView(): WebView =
             WebView(context).apply {
@@ -190,7 +217,7 @@ class GradientChatAndroidView
                 settings.allowContentAccess = false
                 WebView.setWebContentsDebuggingEnabled(isDebuggable)
                 webViewClient = OffOriginInterceptingClient(widgetOrigin)
-                webChromeClient = fileChooserChromeClient()
+                webChromeClient = widgetChromeClient()
             }
 
         // Brings the page in line with the SDK's current JWT, conversation token,
@@ -240,7 +267,8 @@ class GradientChatAndroidView
                 onResult(false)
                 return
             }
-            webView.evaluateJavascript("window.GradientWidget?.$name?.() === true") { onResult(it == "true") }
+            val complete = pendingCommands.track(onResult)
+            webView.evaluateJavascript("window.GradientWidget?.$name?.() === true") { complete(it == "true") }
         }
 
         private fun mainFrameLoadStarted() {
@@ -372,8 +400,11 @@ class GradientChatAndroidView
                 }.also { fileChooserLauncher = it }
         }
 
-        private fun fileChooserChromeClient() =
+        private fun widgetChromeClient() =
             object : WebChromeClient() {
+                // Page console output can quote the page URL, whose fragment carries the user JWT.
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
+
                 // A WebView opens no file picker on its own; this bridges the widget's
                 // <input type="file"> to the system picker and returns the selection.
                 override fun onShowFileChooser(
@@ -447,10 +478,13 @@ class GradientChatAndroidView
                 // first: widget URLs carry the user JWT in the fragment and it
                 // must never leak to an external app.
                 try {
-                    context.startActivity(
-                        Intent(Intent.ACTION_VIEW, url.buildUpon().fragment(null).build())
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
+                    val intent = Intent(Intent.ACTION_VIEW, url.buildUpon().fragment(null).build())
+                    val activity = findActivity()
+                    if (activity != null) {
+                        activity.startActivity(intent)
+                    } else {
+                        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
                 } catch (_: Throwable) {
                     // No app to handle it; drop the navigation rather than loading
                     // it here.
@@ -471,9 +505,16 @@ class GradientChatAndroidView
                 // carries the user JWT. Keep it off screen until a load succeeds.
                 mainFrameLoadFailed = true
                 view.visibility = INVISIBLE
-                // Lets the next show of this view, or the next JWT, load the page again.
-                page.loadFailed()
-                WidgetBridge.notifyUnavailable(GradientChatUnavailableReason.FAILED_TO_LOAD)
+                loadFailed()
+            }
+
+            // Without this, the system ending the WebView's renderer also ends the host app.
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail,
+            ): Boolean {
+                if (view === webView && !destroyed) replaceDeadWebView()
+                return true
             }
 
             private fun isSameOrigin(uri: Uri): Boolean =
