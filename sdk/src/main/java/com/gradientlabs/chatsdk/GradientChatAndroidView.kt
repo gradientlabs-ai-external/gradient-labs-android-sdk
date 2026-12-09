@@ -91,6 +91,7 @@ class GradientChatAndroidView
         private var widgetReady = false
         private var interactiveToolDispatchGeneration = 0L
         private var expectingMainFrameLoadStart = false
+        private var mainFrameLoadFailed = false
 
         // Holds the WebView's file-chooser callback while the system picker is open.
         private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -398,8 +399,17 @@ class GradientChatAndroidView
                 url: String?,
                 favicon: Bitmap?,
             ) {
+                mainFrameLoadFailed = false
                 mainFrameLoadStarted()
                 super.onPageStarted(view, url, favicon)
+            }
+
+            override fun onPageCommitVisible(
+                view: WebView,
+                url: String?,
+            ) {
+                super.onPageCommitVisible(view, url)
+                if (!mainFrameLoadFailed) view.visibility = VISIBLE
             }
 
             override fun doUpdateVisitedHistory(
@@ -446,6 +456,10 @@ class GradientChatAndroidView
                 // failure means the chat is blank, so tell the host.
                 if (!request.isForMainFrame) return
                 Log.w(TAG, "Widget load failed: ${error.errorCode} ${error.description}")
+                // WebView's own error page prints the full URL, and the fragment
+                // carries the user JWT. Keep it off screen until a load succeeds.
+                mainFrameLoadFailed = true
+                view.visibility = INVISIBLE
                 // Lets the next JWT, or the next attach, try the load again.
                 documentRequested = false
                 lastLoadedFragment = null
