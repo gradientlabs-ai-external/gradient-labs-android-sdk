@@ -33,8 +33,7 @@ sealed interface GradientChatEvent {
      * The customer tapped a link into the host app. With a [requestId] an
      * interactive tool is waiting: open the native flow, then call
      * [GradientChat.completeInteractiveTool]. Without one (a link in an agent
-     * reply), just open the screen. Either way the host chooses to open it over
-     * the chat or call [GradientChat.dismiss] first.
+     * reply), just open the screen.
      */
     data class DeeplinkRequested(
         val requestId: String?,

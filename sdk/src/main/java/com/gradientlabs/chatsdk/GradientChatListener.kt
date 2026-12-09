@@ -20,7 +20,7 @@ enum class GradientChatUnavailableReason {
     /** The chat can't function due to a problem on our side (not auth). */
     NOT_AVAILABLE,
 
-    /** The chat screen failed to load the widget (main-frame load error, e.g. no network). */
+    /** The chat view failed to load the widget (main-frame load error, e.g. no network). */
     FAILED_TO_LOAD,
 }
 
@@ -43,10 +43,21 @@ interface GradientChatListener {
     fun onChatUnavailable(reason: GradientChatUnavailableReason) {}
 
     /**
-     * The chat screen closed: the user went back, the widget's close button was
-     * tapped, or the host called [GradientChat.dismiss] or [GradientChat.logout].
-     * Fires once per closed screen, not on rotation or other configuration
-     * changes. Called on the main thread.
+     * The user tapped Back in the chat's own navigation bar, in a chat you
+     * placed in your own screen with [GradientChatView] or
+     * [GradientChatAndroidView]. That chat can't close itself, so navigate away
+     * from the screen that shows it. Never fires while the navigation bar is
+     * hidden. Called on the main thread.
      */
+    fun onChatCloseRequested() {}
+
+    /**
+     * The chat screen opened by [GradientChat.present] closed: the user went
+     * back, the widget's close button was tapped, or the host called
+     * [GradientChat.dismiss] or [GradientChat.logout]. Fires once per closed
+     * screen, not on rotation or other configuration changes. Called on the
+     * main thread.
+     */
+    @Deprecated("Goes away with GradientChat.present(). A chat placed in your own screen closes when your screen does.")
     fun onChatDismissed() {}
 }
