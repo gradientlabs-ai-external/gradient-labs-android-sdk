@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.compose)
     `maven-publish`
 }
 
@@ -20,6 +21,10 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+
+    buildFeatures {
+        compose = true
     }
 
     lint {
@@ -63,6 +68,9 @@ publishing {
 }
 
 dependencies {
+    // Compiled against an old stable Compose so the SDK doesn't raise the
+    // host app's Compose version.
+    api(libs.androidx.compose.ui)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.webkit)
     testImplementation(libs.junit)

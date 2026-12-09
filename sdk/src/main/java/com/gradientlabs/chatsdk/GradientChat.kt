@@ -24,7 +24,7 @@ object GradientChat {
     internal val listeners = CopyOnWriteArrayList<GradientChatListener>()
 
     /**
-     * Initialise the SDK. Call once before presenting the chat (e.g. in your
+     * Initialise the SDK. Call once before showing the chat (e.g. in your
      * Application). [debug] is for local development only — omit in production.
      */
     fun boot(
@@ -44,24 +44,29 @@ object GradientChat {
         } else {
             this.debugConfig = debug
         }
+        GradientChatAndroidView.identityChanged()
     }
 
     /**
      * Whether this device's Android System WebView can run the chat. When it
-     * returns false, [present] still opens the chat but no callbacks, JWT
-     * refreshes, deep links or close requests reach the app, so route the user
-     * to another support channel (or ask them to update Android System WebView)
-     * instead. Safe to call before [boot].
+     * returns false, the chat still loads but no callbacks, JWT refreshes, deep
+     * links or close requests reach the app, so route the user to another
+     * support channel (or ask them to update Android System WebView) instead.
+     * Safe to call before [boot].
      */
     fun isSupported(context: Context): Boolean =
         WebViewCompat.getCurrentWebViewPackage(context) != null &&
             WidgetBridge.isWebMessageListenerSupported()
 
     /**
-     * Opens the chat UI. [boot] must have been called first. No-op (with a
-     * warning) after [logout] until a fresh JWT is supplied via [setUserJwt]
-     * or [boot].
+     * Opens the chat as its own full-screen screen. [boot] must have been
+     * called first. No-op (with a warning) after [logout] until a fresh JWT is
+     * supplied via [setUserJwt] or [boot].
      */
+    @Deprecated(
+        "Place GradientChatView (Compose) or GradientChatAndroidView in your own screen instead. " +
+            "present() will be removed in a future release.",
+    )
     fun present(activity: Activity) {
         val cfg = config ?: error("GradientChat.boot(...) must be called before present(...)")
         if (cfg.userJwt.isEmpty()) {
@@ -73,6 +78,15 @@ object GradientChat {
             return
         }
         activity.startActivity(Intent(activity, GradientChatActivity::class.java))
+    }
+
+    /**
+     * Closes the chat screen opened by [present], if it's open. Unlike
+     * [logout], the JWT stays so the conversation resumes next time.
+     */
+    @Deprecated("Goes away with present(). A chat placed in your own screen closes when your screen does.")
+    fun dismiss() {
+        GradientChatActivity.finishIfAlive()
     }
 
     /**
@@ -94,13 +108,13 @@ object GradientChat {
                 userJwt = jwt,
                 conversationToken = resolvedToken,
             )
-        GradientChatActivity.reloadIfAlive(jwt, resolvedToken)
+        GradientChatAndroidView.identityChanged()
     }
 
     /**
      * Register a listener for SDK callbacks (auth errors, chat events,
-     * availability and dismissal). Each registered listener receives every callback. Adding the
-     * same instance twice is a no-op.
+     * availability and close requests). Each registered listener receives every
+     * callback. Adding the same instance twice is a no-op.
      *
      * Recommended scope: register once in `Application.onCreate` so the listener
      * lives for the process lifetime. Activity-scoped listeners must call
@@ -120,8 +134,9 @@ object GradientChat {
      *
      * [onCompletion] runs only after the widget reports that the backend accepted
      * the result, or when delivery fails. A failed result can safely be retried
-     * with the same request ID. If the chat WebView is being recreated, the SDK
-     * keeps the result pending and sends it once the widget is ready again.
+     * with the same request ID. If no chat view is on screen, or it is being
+     * recreated, the SDK keeps the result pending and sends it once the widget
+     * is ready again.
      */
     fun completeInteractiveTool(
         requestId: String,
@@ -138,7 +153,7 @@ object GradientChat {
                     onCompletion(GradientChatInteractiveToolCompletion.Failed("invalid_result"))
                     return
                 }
-        GradientChatActivity.completeInteractiveTool(
+        GradientChatAndroidView.completeInteractiveTool(
             requestId,
             resultJson,
             onCompletion,
@@ -146,35 +161,51 @@ object GradientChat {
     }
 
     /**
-     * Call when the user logs out of the host app. Clears the user JWT (so
-     * [present] is a no-op until a fresh one is supplied), the conversation
-     * token and the tags, and closes the chat screen if it's open. Idempotent.
+     * End the conversation in progress, as the chat's own "End chat" button
+     * does but without its confirmation prompt. [onResult] receives false, and
+     * nothing happens, when no chat view is on screen or no conversation is in
+     * progress. On true, [GradientChatEvent.Ended] follows once the backend
+     * confirms. Called on the main thread.
+     */
+    fun endConversation(onResult: (Boolean) -> Unit = {}) {
+        GradientChatAndroidView.runConversationCommand("endConversation", onResult)
+    }
+
+    /**
+     * Start a fresh conversation after the current one has ended, as the
+     * chat's own "Start new chat" button does. [onResult] receives false, and
+     * nothing happens, when no chat view is on screen or the current
+     * conversation is still in progress. On true, [GradientChatEvent.Started]
+     * follows. Called on the main thread.
+     */
+    fun startNewConversation(onResult: (Boolean) -> Unit = {}) {
+        GradientChatAndroidView.runConversationCommand("startNewConversation", onResult)
+    }
+
+    /**
+     * Call when the user logs out of the host app. Clears the user JWT, the
+     * conversation token and the tags, and signs the chat out if it is on
+     * screen (a chat opened with the deprecated [present] closes instead). The
+     * chat stays signed out until a fresh JWT is supplied via [setUserJwt] or
+     * [boot]. Idempotent.
      */
     fun logout() {
         if (appContext == null) {
-            // Before boot() there is no JWT or chat screen to clear, so there
+            // Before boot() there is no JWT or chat view to clear, so there
             // is genuinely nothing to do.
             Log.w(TAG, "logout() called before boot(); nothing to clear.")
             return
         }
         config = config?.loggedOut()
-        GradientChatActivity.failInteractiveToolCompletions("logged_out")
-        GradientChatActivity.finishIfAlive()
-    }
-
-    /**
-     * Closes the chat screen if it's open. Unlike [logout], the JWT stays so the
-     * conversation resumes on the next [present].
-     */
-    fun dismiss() {
-        GradientChatActivity.finishIfAlive()
+        GradientChatAndroidView.failInteractiveToolCompletions("logged_out")
+        if (!GradientChatActivity.finishIfAlive()) GradientChatAndroidView.loggedOutIfAlive()
     }
 
     internal fun widgetOrigin(): String = debugConfig?.widgetOrigin ?: PROD_WIDGET_ORIGIN
 
     internal fun shortSession(): Boolean = debugConfig?.shortSession ?: false
 
-    /** The JWT the chat screen should load with, or null if not booted / logged out. */
+    /** The JWT the chat view should load with, or null if not booted / logged out. */
     internal fun currentUserJwt(): String? = config?.userJwt?.takeIf { it.isNotEmpty() }
 
     /**

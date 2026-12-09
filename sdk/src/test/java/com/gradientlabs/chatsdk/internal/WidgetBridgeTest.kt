@@ -1,6 +1,7 @@
 package com.gradientlabs.chatsdk.internal
 
 import com.gradientlabs.chatsdk.GradientChat
+import com.gradientlabs.chatsdk.GradientChatAndroidView
 import com.gradientlabs.chatsdk.GradientChatEvent
 import com.gradientlabs.chatsdk.GradientChatListener
 import com.gradientlabs.chatsdk.GradientChatUnavailableReason
@@ -25,6 +26,7 @@ class WidgetBridgeTest {
     private val events = mutableListOf<GradientChatEvent>()
     private val unavailable = mutableListOf<GradientChatUnavailableReason>()
     private var dismissedCount = 0
+    private var closeRequestedCount = 0
     private val completionSignals = mutableListOf<CompletionSignal>()
     private val completionReceiver =
         { requestId: String, accepted: Boolean, errorCode: String?, dispatchGeneration: Long ->
@@ -42,21 +44,26 @@ class WidgetBridgeTest {
                 unavailable += reason
             }
 
+            @Suppress("OVERRIDE_DEPRECATION")
             override fun onChatDismissed() {
                 dismissedCount++
+            }
+
+            override fun onChatCloseRequested() {
+                closeRequestedCount++
             }
         }
 
     @Before
     fun setUp() {
-        GradientChatActivity.failInteractiveToolCompletions("test_cleanup")
+        GradientChatAndroidView.failInteractiveToolCompletions("test_cleanup")
         GradientChat.addListener(listener)
     }
 
     @After
     fun tearDown() {
         GradientChat.removeListener(listener)
-        GradientChatActivity.failInteractiveToolCompletions("test_cleanup")
+        GradientChatAndroidView.failInteractiveToolCompletions("test_cleanup")
     }
 
     @Test
@@ -67,7 +74,7 @@ class WidgetBridgeTest {
 
     @Test
     fun mainFrameLoadFailureMapsToFailedToLoad() {
-        // The activity's main-frame onReceivedError guard funnels into this seam.
+        // The view's main-frame onReceivedError guard funnels into this seam.
         WidgetBridge.notifyUnavailable(GradientChatUnavailableReason.FAILED_TO_LOAD)
         assertEquals(listOf(GradientChatUnavailableReason.FAILED_TO_LOAD), unavailable)
     }
@@ -78,6 +85,7 @@ class WidgetBridgeTest {
             object : GradientChatListener {
                 var dismissed = 0
 
+                @Suppress("OVERRIDE_DEPRECATION")
                 override fun onChatDismissed() {
                     dismissed++
                 }
@@ -106,8 +114,9 @@ class WidgetBridgeTest {
     }
 
     @Test
-    fun closeMessageLeavesDismissalToTheClosingScreen() {
+    fun closeMessageFromAnEmbeddedChatAsksTheHostToClose() {
         WidgetBridge.handleMessage("""{"type":"gradient-widget:close"}""")
+        assertEquals(1, closeRequestedCount)
         assertEquals(0, dismissedCount)
     }
 
@@ -284,7 +293,7 @@ class WidgetBridgeTest {
         WidgetBridge.dispatchMessage(
             raw =
                 """{"type":"gradient-widget:deeplink-requested","request_id":"async_tool_execution_1","url":"gradientsample://track_paycheck"}""",
-            isOwningActivityCurrent = { false },
+            isOwningViewCurrent = { false },
         )
 
         assertEquals(emptyList<GradientChatEvent>(), events)

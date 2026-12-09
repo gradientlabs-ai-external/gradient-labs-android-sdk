@@ -8,6 +8,7 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.gradientlabs.chatsdk.GradientChat
+import com.gradientlabs.chatsdk.GradientChatAndroidView
 import com.gradientlabs.chatsdk.GradientChatAuthError
 import com.gradientlabs.chatsdk.GradientChatEvent
 import com.gradientlabs.chatsdk.GradientChatUnavailableReason
@@ -34,7 +35,7 @@ internal object WidgetBridge {
     fun install(
         webView: WebView,
         widgetOrigin: String,
-        isOwningActivityCurrent: () -> Boolean,
+        isOwningViewCurrent: () -> Boolean,
     ) {
         if (!isWebMessageListenerSupported()) {
             Log.w(
@@ -58,27 +59,27 @@ internal object WidgetBridge {
             webView,
             JS_OBJECT_NAME,
             setOf(originRoot),
-        ) { _, message, _, _, _ -> dispatch(message, isOwningActivityCurrent) }
+        ) { _, message, _, _, _ -> dispatch(message, isOwningViewCurrent) }
     }
 
     internal fun isWebMessageListenerSupported(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
 
     private fun dispatch(
         message: WebMessageCompat,
-        isOwningActivityCurrent: () -> Boolean,
+        isOwningViewCurrent: () -> Boolean,
     ) {
         dispatchMessage(
             raw = message.data ?: return,
-            isOwningActivityCurrent = isOwningActivityCurrent,
+            isOwningViewCurrent = isOwningViewCurrent,
         )
     }
 
     internal fun dispatchMessage(
         raw: String,
-        isOwningActivityCurrent: () -> Boolean,
+        isOwningViewCurrent: () -> Boolean,
         completionReceiver: ((String, Boolean, String?, Long) -> Unit)? = null,
     ) {
-        if (!isOwningActivityCurrent()) return
+        if (!isOwningViewCurrent()) return
         handleMessage(raw, completionReceiver)
     }
 
@@ -98,10 +99,10 @@ internal object WidgetBridge {
                 listeners.forEach { it.onAuthError(error) }
             }
             CLOSE_TYPE -> {
-                GradientChatActivity.finishIfAlive()
+                GradientChatAndroidView.closeRequested()
             }
             CONVERSATION_READY_TYPE -> {
-                GradientChatActivity.widgetReadyIfAlive()
+                GradientChatAndroidView.widgetReadyIfAlive()
                 val listeners = GradientChat.listeners
                 if (listeners.isEmpty()) return
                 val started =
@@ -146,7 +147,7 @@ internal object WidgetBridge {
                 notifyUnavailable(GradientChatUnavailableReason.NOT_AVAILABLE)
             }
             THEME_CHANGE_TYPE -> {
-                GradientChatActivity.widgetThemeChangedIfAlive(
+                GradientChatAndroidView.widgetThemeChangedIfAlive(
                     isDark = obj.optString("theme") == "dark",
                 )
             }
@@ -165,7 +166,7 @@ internal object WidgetBridge {
                 val accepted = obj.optBoolean("accepted")
                 val errorCode = obj.optString("error_code").takeIf { it.isNotEmpty() }
                 if (completionReceiver == null) {
-                    GradientChatActivity.interactiveToolCompletionReceived(
+                    GradientChatAndroidView.interactiveToolCompletionReceived(
                         requestId = requestId,
                         accepted = accepted,
                         errorCode = errorCode,
@@ -179,13 +180,14 @@ internal object WidgetBridge {
     }
 
     // Fan an unavailability out to listeners. Shared by the widget's own
-    // "unavailable" signal and the activity's main-frame load failure.
+    // "unavailable" signal and the view's main-frame load failure.
     internal fun notifyUnavailable(reason: GradientChatUnavailableReason) {
         val listeners = GradientChat.listeners
         if (listeners.isEmpty()) return
         listeners.forEach { it.onChatUnavailable(reason) }
     }
 
+    @Suppress("DEPRECATION")
     internal fun notifyDismissed() {
         GradientChat.listeners.forEach { it.onChatDismissed() }
     }
