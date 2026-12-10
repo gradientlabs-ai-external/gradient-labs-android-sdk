@@ -32,6 +32,7 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.gradientlabs.chatsdk.internal.AttachmentPicker
 import com.gradientlabs.chatsdk.internal.InteractiveToolCompletionStore
 import com.gradientlabs.chatsdk.internal.PendingConversationCommands
 import com.gradientlabs.chatsdk.internal.PendingInteractiveToolCompletion
@@ -99,6 +100,7 @@ class GradientChatAndroidView
         // Holds the WebView's file-chooser callback while the system picker is open.
         private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
         private var fileChooserLauncher: ActivityResultLauncher<Intent>? = null
+        private val attachmentPicker = AttachmentPicker(context)
 
         // Routes the system back button into the widget first: when the WebView
         // has in-page history (the full-screen image viewer pushes a state),
@@ -135,6 +137,7 @@ class GradientChatAndroidView
             destroyed = true
             fileChooserCallback?.onReceiveValue(null)
             fileChooserCallback = null
+            attachmentPicker.clearPendingPhoto()
             fileChooserLauncher?.unregister()
             fileChooserLauncher = null
             backCallback.remove()
@@ -382,19 +385,7 @@ class GradientChatAndroidView
             }
             return owner.activityResultRegistry
                 .register(FILE_CHOOSER_KEY, ActivityResultContracts.StartActivityForResult()) { result ->
-                    // FileChooserParams.parseResult returns null for a multi-selection on
-                    // some Android versions even when the ClipData holds the URIs, so read
-                    // them directly: ClipData for multiple, getData() for a single file.
-                    val data = result.data
-                    val clip = data?.clipData
-                    val single = data?.data
-                    val uris: Array<Uri>? =
-                        when {
-                            result.resultCode != Activity.RESULT_OK -> null
-                            clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
-                            single != null -> arrayOf(single)
-                            else -> null
-                        }
+                    val uris = attachmentPicker.parseResult(result.resultCode, result.data)
                     fileChooserCallback?.onReceiveValue(uris)
                     fileChooserCallback = null
                 }.also { fileChooserLauncher = it }
@@ -412,20 +403,17 @@ class GradientChatAndroidView
                     callback: ValueCallback<Array<Uri>>?,
                     params: FileChooserParams?,
                 ): Boolean {
-                    val intent = params?.createIntent() ?: return false
+                    if (params == null) return false
                     val launcher = fileChooserLauncher() ?: return false
-                    // createIntent() doesn't carry the multi-select flag, so an
-                    // <input multiple> would only ever return one file without this.
-                    if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
-                        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                    }
                     // Cancel any in-flight request so its callback isn't left hanging.
                     fileChooserCallback?.onReceiveValue(null)
                     fileChooserCallback = callback
+                    val intent = attachmentPicker.createIntent(params)
                     return try {
                         launcher.launch(intent)
                         true
                     } catch (_: ActivityNotFoundException) {
+                        attachmentPicker.clearPendingPhoto()
                         fileChooserCallback?.onReceiveValue(null)
                         fileChooserCallback = null
                         true

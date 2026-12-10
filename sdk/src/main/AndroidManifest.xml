@@ -5,7 +5,25 @@
          access. Declared here so it merges into the host app automatically. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Lets the attachment picker check for a camera app on Android 11+. -->
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>
+
     <application>
+        <!-- Where the camera app saves a photo taken from the attachment picker. -->
+        <provider
+            android:name="com.gradientlabs.chatsdk.internal.GradientChatFileProvider"
+            android:authorities="${applicationId}.gradientchat.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/gradient_chat_file_paths" />
+        </provider>
+
         <!-- The full-screen chat behind the deprecated GradientChat.present().
              singleTop so a present() while the chat is already on top reuses
              the existing instance (onNewIntent) instead of stacking a second
